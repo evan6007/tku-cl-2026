@@ -44,7 +44,7 @@
   </div>
   <div class="side">
     <div class="card">
-      <div id="drop">把 policy.csv 拖到這裡，或點一下選檔<input id="file" type="file" accept=".csv" hidden></div>
+      <div id="drop">把 policy.csv 拖到這裡，或點一下選檔</div><input id="file" type="file" accept=".csv" hidden>
       <div class="row"><span class="lab">誰在玩</span>
         <button id="mAI">AI</button><button id="mMe">我自己（方向鍵）</button></div>
       <div class="row"><span class="lab">規則</span>
@@ -352,7 +352,7 @@ function loadText(name, txt) {
   } catch (e) { $('drop').className = 'err'; $('drop').textContent = '讀不進來：' + e.message; }
 }
 $('drop').onclick = () => $('file').click();
-$('file').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => loadText(f.name, t)); };
+$('file').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => loadText(f.name, t)); e.target.value = ''; };
 document.addEventListener('dragover', e => e.preventDefault());
 document.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) f.text().then(t => loadText(f.name, t)); });
 $('mAI').onclick = () => { if (!layers) { $('drop').className = 'err'; $('drop').textContent = '先載入 policy.csv 才能讓 AI 玩'; return; } setMode('ai'); };
