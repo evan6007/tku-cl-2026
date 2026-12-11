@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>貪食蛇 Policy 測試台</title>
+<style>
+  :root { --bg: #EDF1F5; --card: #fff; --ink: #1F2328; --muted: #5A6270; --line: #D3D7DD; --blue: #1565C0; --orange: #CF650F; --green: #1E8A4C; --red: #C62828; --violet: #6A4BB5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font-family: "Times New Roman", "標楷體", "DFKai-SB", serif; }
+  header { padding: 14px 20px 4px; display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
+  h1 { font-size: 24px; margin: 0; font-weight: normal; }
+  header span { color: var(--muted); font-size: 15px; }
+  main { display: flex; gap: 18px; padding: 10px 20px 20px; flex-wrap: wrap; align-items: flex-start; }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  #board { display: block; background: #F7F9FB; border-radius: 6px; }
+  .side { display: flex; flex-direction: column; gap: 12px; width: 340px; max-width: 100%; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
+  button, select, input[type=number] { font: inherit; font-size: 15px; padding: 4px 10px; border: 1px solid var(--line); border-radius: 6px; background: #fff; color: var(--ink); cursor: pointer; }
+  button.on { background: var(--blue); color: #fff; border-color: var(--blue); }
+  input[type=number] { width: 80px; }
+  #drop { border: 2px dashed #B9C0C9; border-radius: 10px; padding: 16px; text-align: center; color: var(--muted); cursor: pointer; }
+  #drop.ok { border-color: var(--green); color: var(--green); }
+  #drop.err { border-color: var(--red); color: var(--red); }
+  .big { font-size: 40px; color: var(--blue); }
+  .lab { color: var(--muted); font-size: 14px; }
+  .q { display: grid; grid-template-columns: 34px 1fr 64px; gap: 6px; align-items: center; margin: 4px 0; font-size: 15px; }
+  .qbar { height: 16px; background: #E1E5EB; border-radius: 3px; position: relative; overflow: hidden; }
+  .qbar i { position: absolute; top: 0; bottom: 0; left: 0; background: #A8B4C4; }
+  .q.best .qbar i { background: var(--orange); }
+  .q.best { color: var(--orange); }
+  #evalOut { font-size: 15px; margin-top: 6px; color: var(--muted); }
+  .keys { color: var(--muted); font-size: 13px; line-height: 1.6; }
+</style>
+</head>
+<body>
+<header><h1>貪食蛇 Policy 測試台</h1><span>拖 policy.csv 進來看你的蛇怎麼玩；跟網站評分用同一套程式</span></header>
+<main>
+  <div class="card"><canvas id="board" width="480" height="480"></canvas>
+    <div class="row" style="justify-content:space-between;margin-top:10px">
+      <span><span class="lab">這局吃到</span> <b id="score" class="big">0</b> <span class="lab">顆</span></span>
+      <span class="lab" id="status">還沒載入 policy，可以先自己玩</span>
+    </div>
+  </div>
+  <div class="side">
+    <div class="card">
+      <div id="drop">把 policy.csv 拖到這裡，或點一下選檔<input id="file" type="file" accept=".csv" hidden></div>
+      <div class="row"><span class="lab">誰在玩</span>
+        <button id="mAI">AI</button><button id="mMe">我自己（方向鍵）</button></div>
+      <div class="row"><span class="lab">規則</span>
+        <select id="rule"><option value="0">經典：撞牆會死</option><option value="1">夜晚：牆是傳送門</option></select></div>
+      <div class="row"><span class="lab">種子</span><input id="seed" type="number" value="1000" min="0">
+        <button id="newGame">重新開始</button><button id="nextGame">下一局</button></div>
+      <div class="row"><span class="lab">速度</span><input id="speed" type="range" min="1" max="60" value="8"><span id="spdv" class="lab">8 步/秒</span>
+        <button id="pause">暫停</button><button id="stepBtn">走一步</button></div>
+    </div>
+    <div class="card">
+      <div class="lab" style="margin-bottom:4px">這一步的 Q 值（網路對每個方向的估計）</div>
+      <div id="qv"></div>
+    </div>
+    <div class="card">
+      <button id="evalBtn">自我評分：公開種子 1000–1029 共 30 局</button>
+      <div id="evalOut">網站用的是另一批隱藏種子，分數會接近但不會完全一樣。</div>
+      <div class="keys" style="margin-top:8px">自己玩：方向鍵或 WASD　空白鍵 暫停　N 下一局</div>
+    </div>
+  </div>
+</main>
+<script>
+const N = 8;
+const OBS_DIM = 5 * N * N + 8;
+const N_ACTIONS = 4;
+const MOVES = [
+    [
+        -1,
+        0
+    ],
+    [
+        0,
+        1
+    ],
+    [
+        1,
+        0
+    ],
+    [
+        0,
+        -1
+    ]
+];
+const HUNGER = 100;
+const MAX_STEPS = 1000;
+class Rng {
+    s;
+    constructor(seed){
+        this.s = seed >>> 0;
+    }
+    random() {
+        this.s = this.s + 0x6D2B79F5 >>> 0;
+        let t = this.s;
+        t = Math.imul(t ^ t >>> 15, t | 1) >>> 0;
+        t = (t ^ t + (Math.imul(t ^ t >>> 7, t | 61) >>> 0) >>> 0) >>> 0;
+        return ((t ^ t >>> 14) >>> 0) / 4294967296;
+    }
+    randint(n) {
+        return Math.floor(this.random() * n);
+    }
+}
+const key = (i, j)=>i * N + j;
+class SnakeEnv {
+    rule;
+    rng;
+    body = [];
+    dir = 1;
+    obstacles = new Set();
+    poison = new Set();
+    food = null;
+    steps = 0;
+    hunger = 0;
+    score = 0;
+    constructor(rule = 0, seed = 0){
+        this.rule = rule;
+        this.rng = new Rng(seed);
+        this.reset();
+    }
+    reset(seed) {
+        if (seed !== undefined) this.rng = new Rng(seed);
+        const r = N >> 1;
+        this.body = [
+            key(r, 3),
+            key(r, 2),
+            key(r, 1)
+        ];
+        this.dir = 1;
+        this.obstacles = new Set();
+        this.poison = new Set();
+        this.food = null;
+        this.placeFood();
+        this.steps = 0;
+        this.hunger = 0;
+        this.score = 0;
+        return this.obs();
+    }
+    placeFood() {
+        const taken = new Set([
+            ...this.body,
+            ...this.obstacles,
+            ...this.poison
+        ]);
+        if (this.food !== null) taken.add(this.food);
+        const free = [];
+        for(let c = 0; c < N * N; c++)if (!taken.has(c)) free.push(c);
+        this.food = free.length ? free[this.rng.randint(free.length)] : null;
+    }
+    obs() {
+        const o = new Float64Array(OBS_DIM);
+        o[this.body[0]] = 1;
+        for(let k = 1; k < this.body.length; k++)o[N * N + this.body[k]] = 1;
+        if (this.food !== null) o[2 * N * N + this.food] = 1;
+        for (const c of this.obstacles)o[3 * N * N + c] = 1;
+        for (const c of this.poison)o[4 * N * N + c] = 1;
+        o[5 * N * N + this.rule] = 1;
+        return o;
+    }
+    step(action) {
+        if (this.body.length > 1 && action === (this.dir + 2) % 4) action = this.dir;
+        this.dir = action;
+        const [di, dj] = MOVES[action];
+        let hi = Math.floor(this.body[0] / N) + di, hj = this.body[0] % N + dj;
+        this.steps++;
+        this.hunger++;
+        if (this.rule === 1) {
+            hi = (hi % N + N) % N;
+            hj = (hj % N + N) % N;
+        } else if (hi < 0 || hi >= N || hj < 0 || hj >= N) return [
+            -1,
+            true,
+            false
+        ];
+        const head = key(hi, hj);
+        const eat = head === this.food;
+        const hit = (eat ? this.body : this.body.slice(0, -1)).includes(head);
+        if (hit || this.obstacles.has(head)) return [
+            -1,
+            true,
+            false
+        ];
+        this.body.unshift(head);
+        let reward = 0;
+        if (eat) {
+            reward = 1;
+            this.score++;
+            this.hunger = 0;
+            this.food = null;
+            this.placeFood();
+            if (this.food === null) return [
+                reward,
+                true,
+                false
+            ];
+        } else this.body.pop();
+        return [
+            reward,
+            false,
+            this.hunger >= HUNGER || this.steps >= MAX_STEPS
+        ];
+    }
+}
+const MAX_PARAMS = 300_000;
+function parsePolicy(csv) {
+    const lines = csv.replace(/\r/g, '').split('\n').filter((l)=>l.trim());
+    if (!/^layer,unit,bias,weights$/.test(lines[0].trim())) throw new Error('第一列要是 layer,unit,bias,weights');
+    const byLayer = new Map();
+    for(let n = 1; n < lines.length; n++){
+        const f = lines[n].split(',');
+        if (f.length !== 4) throw new Error(`第 ${n + 1} 列要有 4 欄`);
+        const k = Number(f[0]), u = Number(f[1]), b = Number(f[2]);
+        const w = Float64Array.from(f[3].trim().split(/\s+/), Number);
+        if (![
+            k,
+            u,
+            b
+        ].every(Number.isFinite) || w.some((v)=>!Number.isFinite(v))) throw new Error(`第 ${n + 1} 列有不是數字的值`);
+        if (!byLayer.has(k)) byLayer.set(k, []);
+        byLayer.get(k).push({
+            u,
+            b,
+            w
+        });
+    }
+    const ks = [
+        ...byLayer.keys()
+    ].sort((a, b)=>a - b);
+    if (ks.some((k, i)=>k !== i)) throw new Error('layer 要從 0 開始連續編號');
+    let inDim = OBS_DIM, params = 0;
+    const layers = ks.map((k)=>{
+        const rows = byLayer.get(k).sort((a, b)=>a.u - b.u);
+        if (rows.some((r, i)=>r.u !== i)) throw new Error(`第 ${k} 層的 unit 要從 0 開始連續編號`);
+        if (rows.some((r)=>r.w.length !== inDim)) throw new Error(`第 ${k} 層每個神經元要有 ${inDim} 個權重`);
+        params += rows.length * (inDim + 1);
+        inDim = rows.length;
+        return {
+            W: rows.map((r)=>r.w),
+            b: Float64Array.from(rows, (r)=>r.b)
+        };
+    });
+    if (inDim !== N_ACTIONS) throw new Error(`最後一層要輸出 ${N_ACTIONS} 個值（上右下左）`);
+    if (params > MAX_PARAMS) throw new Error(`參數 ${params} 個，超過上限 ${MAX_PARAMS}`);
+    return layers;
+}
+function act(layers, x) {
+    let h = x;
+    layers.forEach((L, k)=>{
+        const out = new Float64Array(L.W.length);
+        for(let u = 0; u < L.W.length; u++){
+            const w = L.W[u];
+            let s = 0;
+            for(let i = 0; i < w.length; i++)s += w[i] * h[i];
+            s += L.b[u];
+            out[u] = k < layers.length - 1 && s < 0 ? 0 : s;
+        }
+        h = out;
+    });
+    let best = 0;
+    for(let i = 1; i < h.length; i++)if (h[i] > h[best]) best = i;
+    return best;
+}
+function playEpisodes(layers, rule, seeds) {
+    return seeds.map((sd)=>{
+        const env = new SnakeEnv(rule, sd);
+        let x = env.obs();
+        for(;;){
+            const [, term, trunc] = env.step(act(layers, x));
+            if (term || trunc) break;
+            x = env.obs();
+        }
+        return env.score;
+    });
+}
+
+const $ = id => document.getElementById(id);
+const cv = $('board'), cx = cv.getContext('2d'), CELL = cv.width / N;
+let layers = null, mode = 'me', env, paused = false, timer = null, lastQ = null, queued = null, over = false, started = false;
+const NAMES = ['↑ 上', '→ 右', '↓ 下', '← 左'];
+
+function qvalues(x) {
+  let h = x;
+  layers.forEach((L, k) => {
+    const out = new Float64Array(L.W.length);
+    for (let u = 0; u < L.W.length; u++) { let s = 0; const w = L.W[u]; for (let i = 0; i < w.length; i++) s += w[i] * h[i]; s += L.b[u]; out[u] = k < layers.length - 1 && s < 0 ? 0 : s; }
+    h = out;
+  });
+  return h;
+}
+function drawQ() {
+  const box = $('qv');
+  if (!layers || !lastQ) { box.innerHTML = '<div class="lab">載入 policy 後，這裡會顯示 4 個方向的 Q 值；橘色是它選的方向。</div>'; return; }
+  const lo = Math.min(...lastQ), hi = Math.max(...lastQ), best = act(layers, env.obs());
+  box.innerHTML = Array.from(lastQ, (v, i) => `<div class="q${i === best ? ' best' : ''}"><span>${NAMES[i]}</span><div class="qbar"><i style="width:${hi > lo ? 8 + 92 * (v - lo) / (hi - lo) : 100}%"></i></div><span>${v.toFixed(3)}</span></div>`).join('');
+}
+function draw() {
+  cx.clearRect(0, 0, cv.width, cv.height);
+  const wrap = env.rule === 1;
+  cx.fillStyle = wrap ? '#E9E4F5' : '#F7F9FB'; cx.fillRect(0, 0, cv.width, cv.height);
+  cx.strokeStyle = '#E1E5EB'; cx.lineWidth = 1;
+  for (let k = 1; k < N; k++) { cx.beginPath(); cx.moveTo(k * CELL, 0); cx.lineTo(k * CELL, cv.height); cx.moveTo(0, k * CELL); cx.lineTo(cv.width, k * CELL); cx.stroke(); }
+  cx.lineWidth = 6; cx.strokeStyle = wrap ? '#8E79CF' : '#5A6270'; cx.setLineDash(wrap ? [14, 10] : []);
+  cx.strokeRect(3, 3, cv.width - 6, cv.height - 6); cx.setLineDash([]);
+  if (env.food !== null) {
+    const i = Math.floor(env.food / N), j = env.food % N;
+    cx.fillStyle = '#D93A2B'; cx.beginPath(); cx.arc((j + .5) * CELL, (i + .55) * CELL, CELL * .32, 0, 7); cx.fill();
+    cx.fillStyle = '#2E7D32'; cx.beginPath(); cx.ellipse((j + .62) * CELL, (i + .2) * CELL, CELL * .12, CELL * .06, -.6, 0, 7); cx.fill();
+  }
+  const n = env.body.length;
+  env.body.forEach((c, k) => {
+    const i = Math.floor(c / N), j = c % N, t = k / Math.max(n - 1, 1);
+    cx.fillStyle = k === 0 ? '#1565C0' : `rgb(${Math.round(70 + 100 * t)},${Math.round(140 + 60 * t)},${Math.round(215 + 20 * t)})`;
+    const p = k === 0 ? 3 : 6; cx.beginPath(); cx.roundRect(j * CELL + p, i * CELL + p, CELL - 2 * p, CELL - 2 * p, 10); cx.fill();
+  });
+  const h = env.body[0], hi = Math.floor(h / N), hj = h % N, [di, dj] = [[-1, 0], [0, 1], [1, 0], [0, -1]][env.dir];
+  for (const s of [-1, 1]) {
+    const ex = (hj + .5 + dj * .18 + di * s * .18) * CELL, ey = (hi + .5 + di * .18 - dj * s * .18) * CELL;
+    cx.fillStyle = '#fff'; cx.beginPath(); cx.arc(ex, ey, CELL * .09, 0, 7); cx.fill();
+    cx.fillStyle = '#1F2328'; cx.beginPath(); cx.arc(ex + dj * 3, ey + di * 3, CELL * .045, 0, 7); cx.fill();
+  }
+  if (over) { cx.fillStyle = 'rgba(31,35,40,.55)'; cx.fillRect(0, cv.height / 2 - 40, cv.width, 80); cx.fillStyle = '#fff'; cx.font = '30px "標楷體", serif'; cx.textAlign = 'center'; cx.fillText(over, cv.width / 2, cv.height / 2 + 10); }
+  $('score').textContent = env.score;
+}
+function newGame(seed) {
+  if (seed !== undefined) $('seed').value = seed;
+  env = new SnakeEnv(+$('rule').value, +$('seed').value); over = false; queued = null; started = false;
+  if (mode === 'me') $('status').textContent = '按方向鍵開始';
+  lastQ = layers ? qvalues(env.obs()) : null; draw(); drawQ(); schedule();
+}
+function tick() {
+  if (over || (mode === 'me' && !started)) return;
+  let a;
+  if (mode === 'ai' && layers) a = act(layers, env.obs());
+  else { a = queued ?? env.dir; queued = null; }
+  const [, term, trunc] = env.step(a);
+  if (term || trunc) over = term ? (env.food === null ? '全部吃完！' : `結束：吃到 ${env.score} 顆`) : (env.hunger >= 100 ? `餓死了（100 步沒吃）：${env.score} 顆` : `時間到：${env.score} 顆`);
+  lastQ = layers ? qvalues(env.obs()) : null; draw(); drawQ();
+  if (over && mode === 'ai') setTimeout(() => { if (over && mode === 'ai' && !paused) newGame(+$('seed').value + 1); }, 1200);
+}
+function schedule() { clearInterval(timer); if (!paused) timer = setInterval(tick, 1000 / +$('speed').value); }
+function setMode(m) { mode = m; $('mAI').classList.toggle('on', m === 'ai'); $('mMe').classList.toggle('on', m === 'me'); newGame(); }
+function loadText(name, txt) {
+  try {
+    layers = parsePolicy(txt);
+    const sizes = [OBS_DIM, ...layers.map(L => L.W.length)].join(' → ');
+    $('drop').className = 'ok'; $('drop').textContent = `已載入 ${name}：${sizes}`;
+    $('status').textContent = 'AI 正在玩'; setMode('ai');
+  } catch (e) { $('drop').className = 'err'; $('drop').textContent = '讀不進來：' + e.message; }
+}
+$('drop').onclick = () => $('file').click();
+$('file').onchange = e => { const f = e.target.files[0]; if (f) f.text().then(t => loadText(f.name, t)); };
+document.addEventListener('dragover', e => e.preventDefault());
+document.addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) f.text().then(t => loadText(f.name, t)); });
+$('mAI').onclick = () => { if (!layers) { $('drop').className = 'err'; $('drop').textContent = '先載入 policy.csv 才能讓 AI 玩'; return; } setMode('ai'); };
+$('mMe').onclick = () => setMode('me');
+$('rule').onchange = () => newGame();
+$('newGame').onclick = () => newGame();
+$('nextGame').onclick = () => newGame(+$('seed').value + 1);
+$('speed').oninput = () => { $('spdv').textContent = $('speed').value + ' 步/秒'; schedule(); };
+$('pause').onclick = () => { paused = !paused; $('pause').textContent = paused ? '繼續' : '暫停'; schedule(); };
+$('stepBtn').onclick = () => { paused = true; $('pause').textContent = '繼續'; schedule(); tick(); };
+$('evalBtn').onclick = () => {
+  if (!layers) { $('evalOut').textContent = '先載入 policy.csv。'; return; }
+  const seeds = Array.from({ length: 30 }, (_, k) => 1000 + k), sc = playEpisodes(layers, +$('rule').value, seeds);
+  const mean = sc.reduce((a, b) => a + b, 0) / sc.length;
+  $('evalOut').innerHTML = `平均 <b style="color:var(--blue);font-size:20px">${mean.toFixed(2)}</b> 顆（最少 ${Math.min(...sc)}、最多 ${Math.max(...sc)}）<br>網站用的是另一批隱藏種子，分數會接近但不會完全一樣。`;
+};
+document.addEventListener('keydown', e => {
+  const k = { ArrowUp: 0, KeyW: 0, ArrowRight: 1, KeyD: 1, ArrowDown: 2, KeyS: 2, ArrowLeft: 3, KeyA: 3 }[e.code];
+  if (k !== undefined && mode === 'me') { if (over) newGame(); queued = k; started = true; $('status').textContent = '自己玩中'; e.preventDefault(); }
+  else if (e.code === 'Space') { $('pause').click(); e.preventDefault(); }
+  else if (e.code === 'KeyN') $('nextGame').click();
+});
+setMode('me');
+</script>
+</body>
+</html>
