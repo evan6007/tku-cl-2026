@@ -3,17 +3,17 @@
 
 身體：軀幹（有質量、會轉）＋兩條腿（大腿、小腿、腳掌，質量很小），每條腿 3 個關節：髖、膝、踝。
 腳掌有腳跟、腳尖兩個接觸點。
-感測器（觀測 21 個數字）：
+感測器（觀測 26 個數字）：
   IMU 4 個：軀幹傾斜角、角速度、往前速度、往上速度
   關節編碼器 12 個：左髖、左膝、左踝、右髖、右膝、右踝的角度；同樣 6 個的角速度（×0.1）
   腳底開關 2 個：左腳、右腳有沒有踩地
   任務標記 3 個：往前跑 [1,0,0]、冰面往前跑 [0,1,0]、倒退跑 [0,0,1]
+  奶鼠 5 個：有沒有奶鼠飛來、還剩多久撞到（1→0）、方向 x、方向 y、力道（0.6～1）；撞前 30 步（0.6 秒）才有，沒有奶鼠時都是 0
 動作 6 個：6 個關節的目標角度，範圍 −1～1（馬達用 PD 控制去追）
 獎勵：往目標方向跑 1 公尺 +10，每步扣一點點出力；跌倒 −5 並結束；最多 1000 步（20 秒）
 任務（task）：0 往前跑（平地）、1 冰面往前跑（摩擦 0.15）、2 倒退跑（平地，往左跑才加分；小人面向右，所以是倒退）
 奶鼠干擾（push=True）：每隔 2～4 秒，一隻奶鼠從前方、後方、左上、右上其中一個方向飛來撞身體（瞬間的衝量）。
-  感測器不會先看到奶鼠，只能靠 IMU 感覺被撞了，再把身體救回來。
-  see=True 時多 5 個數字（看得到奶鼠）：有沒有奶鼠飛來、還剩多久撞到（1→0）、從哪個方向來（x、y）、力道（0.6～1）；撞前 30 步（0.6 秒）才看得到。
+  奶鼠飛進畫面後（撞前 0.6 秒），觀測最後 5 個數字會告訴你它從哪來、多大力。
 """
 import numpy as np
 
@@ -30,9 +30,9 @@ KP, KD = np.array([150.0, 150.0, 60.0]), np.array([8.0, 8.0, 3.0])
 KG, CG, KT, CT = 1.0e4, 300.0, 1.0e4, 150.0
 FRICTION = [1.0, 0.15, 1.0]
 DIRECTION = [1.0, 1.0, -1.0]
-OBS_DIM, ACT_DIM, MAX_STEPS = 21, 6, 1000
+OBS_DIM, ACT_DIM, MAX_STEPS = 26, 6, 1000
 NJ = 3
-PUSH_J = 6.0                              # 奶鼠撞一下的衝量（公斤·公尺/秒），每次乘 0.6～1.0
+PUSH_J = 9.0                              # 奶鼠撞一下的衝量（公斤·公尺/秒），每次乘 0.6～1.0
 PUSH_DIRS = np.array([[-1.0, 0.0], [1.0, 0.0], [-0.7, -0.7], [0.7, -0.7]])   # 從前方、從後方、從右上、從左上飛來
 
 
@@ -42,9 +42,8 @@ def targets(a):
 
 
 class Runner:
-    def __init__(self, n=1, task=0, seed=0, push=False, see=False):
-        self.n, self.rng, self.push, self.see = n, np.random.default_rng(seed), push, see
-        self.obs_dim = OBS_DIM + (5 if see else 0)
+    def __init__(self, n=1, task=0, seed=0, push=False, see=True):   # see 只為了相容舊程式，觀測一律 26 個
+        self.n, self.rng, self.push = n, np.random.default_rng(seed), push
         self.next_hit, self.next_dir, self.next_s = np.zeros(n, np.int64), np.zeros(n, np.int64), np.ones(n)
         self.task = np.full(n, task, np.int64)
         z = lambda: np.zeros(n)
@@ -86,9 +85,10 @@ class Runner:
         o[:, 4:10] = self.q.reshape(self.n, 6); o[:, 10:16] = self.dq.reshape(self.n, 6) * 0.1
         o[:, 16:18] = self.cont.any(2)
         o[np.arange(self.n), 18 + self.task] = 1
-        if self.see:
-            k = self.next_hit - self.t; v = self.push & (k >= 0) & (k <= 30)
-            o = np.concatenate([o, np.stack([v, np.where(v, k / 30, 0), np.where(v, PUSH_DIRS[self.next_dir, 0], 0), np.where(v, PUSH_DIRS[self.next_dir, 1], 0), np.where(v, self.next_s, 0)], 1).astype(np.float32)], 1)
+        k = self.next_hit - self.t; v = self.push & (k >= 0) & (k <= 30)       # 奶鼠 5 個數字
+        o[:, 21], o[:, 22] = v, np.where(v, k / 30, 0)
+        o[:, 23], o[:, 24] = np.where(v, PUSH_DIRS[self.next_dir, 0], 0), np.where(v, PUSH_DIRS[self.next_dir, 1], 0)
+        o[:, 25] = np.where(v, self.next_s, 0)
         return o
 
     def mouse(self):
