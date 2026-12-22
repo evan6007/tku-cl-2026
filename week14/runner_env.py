@@ -11,6 +11,9 @@
 動作 6 個：6 個關節的目標角度，範圍 −1～1（馬達用 PD 控制去追）
 獎勵：往目標方向跑 1 公尺 +10，每步扣一點點出力；跌倒 −5 並結束；最多 1000 步（20 秒）
 任務（task）：0 往前跑（平地）、1 冰面往前跑（摩擦 0.15）、2 倒退跑（平地，往左跑才加分；小人面向右，所以是倒退）
+奶鼠干擾（push=True）：每隔 2～4 秒，一隻奶鼠從前方、後方、左上、右上其中一個方向飛來撞身體（瞬間的衝量）。
+  感測器不會先看到奶鼠，只能靠 IMU 感覺被撞了，再把身體救回來。
+  see=True 時多 5 個數字（看得到奶鼠）：有沒有奶鼠飛來、還剩多久撞到（1→0）、從哪個方向來（x、y）、力道（0.6～1）；撞前 30 步（0.6 秒）才看得到。
 """
 import numpy as np
 
@@ -29,6 +32,8 @@ FRICTION = [1.0, 0.15, 1.0]
 DIRECTION = [1.0, 1.0, -1.0]
 OBS_DIM, ACT_DIM, MAX_STEPS = 21, 6, 1000
 NJ = 3
+PUSH_J = 6.0                              # 奶鼠撞一下的衝量（公斤·公尺/秒），每次乘 0.6～1.0
+PUSH_DIRS = np.array([[-1.0, 0.0], [1.0, 0.0], [-0.7, -0.7], [0.7, -0.7]])   # 從前方、從後方、從右上、從左上飛來
 
 
 def targets(a):
@@ -37,8 +42,10 @@ def targets(a):
 
 
 class Runner:
-    def __init__(self, n=1, task=0, seed=0):
-        self.n, self.rng = n, np.random.default_rng(seed)
+    def __init__(self, n=1, task=0, seed=0, push=False, see=False):
+        self.n, self.rng, self.push, self.see = n, np.random.default_rng(seed), push, see
+        self.obs_dim = OBS_DIM + (5 if see else 0)
+        self.next_hit, self.next_dir, self.next_s = np.zeros(n, np.int64), np.zeros(n, np.int64), np.ones(n)
         self.task = np.full(n, task, np.int64)
         z = lambda: np.zeros(n)
         self.x, self.y, self.th, self.vx, self.vy, self.w = z(), z(), z(), z(), z(), z()
@@ -57,6 +64,7 @@ class Runner:
         q0[:, :, 0] += self.rng.uniform(-0.05, 0.05, (k, 2))
         q0[:, 0, 2] = -0.15; q0[:, 1, 2] = 0.15                # 腳掌平貼地面
         self.q[m] = q0; self.dq[m] = 0; self.cont[m] = False; self.t[m] = 0
+        self.next_hit[m] = self.rng.integers(60, 160, k); self.next_dir[m] = self.rng.integers(0, 4, k); self.next_s[m] = self.rng.uniform(0.6, 1.0, k)
 
     def points(self):
         """髖；每條腿的膝、踝、腳跟、腳尖座標（給畫圖、接觸用）"""
@@ -78,7 +86,21 @@ class Runner:
         o[:, 4:10] = self.q.reshape(self.n, 6); o[:, 10:16] = self.dq.reshape(self.n, 6) * 0.1
         o[:, 16:18] = self.cont.any(2)
         o[np.arange(self.n), 18 + self.task] = 1
+        if self.see:
+            k = self.next_hit - self.t; v = self.push & (k >= 0) & (k <= 30)
+            o = np.concatenate([o, np.stack([v, np.where(v, k / 30, 0), np.where(v, PUSH_DIRS[self.next_dir, 0], 0), np.where(v, PUSH_DIRS[self.next_dir, 1], 0), np.where(v, self.next_s, 0)], 1).astype(np.float32)], 1)
         return o
+
+    def mouse(self):
+        """奶鼠撞上來：身體速度瞬間改變；撞在軀幹上半部，所以也會轉"""
+        m = self.t == self.next_hit
+        k = int(m.sum())
+        if k == 0: return
+        J = PUSH_DIRS[self.next_dir[m]] * (PUSH_J * self.next_s[m])[:, None]
+        th = self.th[m]; rx, ry = -np.sin(th) * 0.15, np.cos(th) * 0.15      # 撞點：軀幹中心往上 0.15 公尺
+        self.vx[m] += J[:, 0] / M; self.vy[m] += J[:, 1] / M
+        self.w[m] += (rx * J[:, 1] - ry * J[:, 0]) / I_T
+        self.next_hit[m] = self.t[m] + self.rng.integers(100, 200, k); self.next_dir[m] = self.rng.integers(0, 4, k); self.next_s[m] = self.rng.uniform(0.6, 1.0, k)
 
     def step(self, a):
         a = np.clip(np.asarray(a, np.float64), -1, 1).reshape(self.n, 2, NJ)
@@ -86,6 +108,7 @@ class Runner:
         mu = np.array(FRICTION)[self.task]
         h = DT / SUB
         tg = np.stack([targets(a[:, 0]), targets(a[:, 1])], 1)
+        if self.push: self.mouse()
         for _ in range(SUB):
             hx, hy, legs = self.points()
             Fx, Fy, Tt = np.zeros(self.n), -M * G * np.ones(self.n), np.zeros(self.n)
